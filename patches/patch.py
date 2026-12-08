@@ -442,6 +442,23 @@ def download_error_diagnostics(src):
         if marker in text:
             text = text.replace(marker, helper + marker, 1)
 
+    # looksLikeJavaScript 原实现只看前 300 字节有没有 "module.exports"，
+    # 一旦索引的 desc 文案里出现这个词，JSON 就会被当成 JS 解析，报
+    # "Unexpected token ':'"。改成：以 { 或 [ 开头的先当 JSON 处理。
+    old_detect = '''    private func looksLikeJavaScript(_ data: Data) -> Bool {
+        let prefix = String(decoding: data.prefix(300), as: UTF8.self)
+        return prefix.contains("module.exports") || prefix.contains("Object.defineProperty(exports")
+    }'''
+    new_detect = '''    private func looksLikeJavaScript(_ data: Data) -> Bool {
+        let prefix = String(decoding: data.prefix(300), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 以 { 或 [ 开头的一律当 JSON（索引/清单），别再被 desc 里的字样误导
+        if prefix.hasPrefix("{") || prefix.hasPrefix("[") { return false }
+        return prefix.contains("module.exports") || prefix.contains("Object.defineProperty(exports")
+    }'''
+    if old_detect in text:
+        text = text.replace(old_detect, new_detect, 1)
+
     old = "        let descriptors = try parseSource(data: data, baseURL: url)"
     new = """        let descriptors: [PluginSourceDescriptor]
         do {
