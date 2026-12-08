@@ -30,8 +30,9 @@ APP_DISPLAY_NAME = "MJ"
 PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "..", "plugins", "dist")
 
-# 自托管插件源 → 官方镜像 → 社区聚合（按顺序回落）
+# 插件源优先级：自己的服务器 → CDN → GitHub raw → 官方镜像 → 社区聚合
 PLUGIN_SOURCES = [
+    "http://38.92.9.209/mj/plugins.json",
     "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/plugins.json",
     "https://raw.githubusercontent.com/ngt022/sonnets-ios/main/plugins/plugins.json",
     "https://raw.gitcode.com/maotoumao/MusicFreePlugins/raw/master/plugins.json",
