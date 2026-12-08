@@ -224,6 +224,46 @@ def strip_icon_appearances(src):
     info("AppIcon trimmed to a single default 1024 asset")
 
 
+def upgrade_availability_guards(src):
+    """上游把 tabViewBottomAccessory / tabViewBottomAccessoryPlacement 放在
+    `if #available(iOS 26.0, *)` 里，但这些 API 实际是 iOS 26.1 才有的，
+    Xcode 26.6 编译直接报 'is only available in iOS 26.1 or newer'。
+    这里把用到它们的整块守卫从 26.0 提到 26.1。"""
+    needles = (
+        "tabViewBottomAccessory",
+        "tabViewBottomAccessoryPlacement",
+        "tabBarMinimizeBehavior",
+    )
+    changed = []
+    root_dir = os.path.join(src, "sonnets")
+    for root, _dirs, files in os.walk(root_dir):
+        for name in files:
+            if not name.endswith(".swift"):
+                continue
+            path = os.path.join(root, name)
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().split("\n")
+            touched = False
+            for idx, line in enumerate(lines):
+                if not any(n in line for n in needles):
+                    continue
+                for back in range(idx, max(-1, idx - 40), -1):
+                    if "#available(iOS 26.0" in lines[back]:
+                        lines[back] = lines[back].replace(
+                            "#available(iOS 26.0", "#available(iOS 26.1"
+                        )
+                        touched = True
+                        break
+            if touched:
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("\n".join(lines))
+                changed.append(os.path.relpath(path, src))
+    if changed:
+        info("raised iOS 26.0 -> 26.1 guard in: %s" % ", ".join(changed))
+    else:
+        info("no accessibility guard needed raising")
+
+
 FORBIDDEN_PATTERNS = [
     r"\.tabBarMinimizeBehavior\s*\(",
     r"\.tabViewBottomAccessory\s*\(",
@@ -284,6 +324,7 @@ def main():
     patch_pbxproj(proj, min_ios)
     ensure_shared_scheme(src)
     strip_icon_appearances(src)
+    upgrade_availability_guards(src)
     assert_upstream_apis(src)
     info("done")
 
