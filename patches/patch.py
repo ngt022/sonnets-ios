@@ -335,19 +335,28 @@ def patch_plugin_source(src):
     info("plugin source -> %s (+%d mirrors)" % (primary, len(PLUGIN_SOURCES) - 1))
 
 
-BUILTIN_INSTALL_SRC = '''    /// 把随包发布的插件装进沙盒（首次启动、无网络也能用）
+BUILTIN_INSTALL_SRC = '''    /// 随包发布的内置插件文件名（不含扩展名）
+    static let bundledPluginNames: Set<String> = [
+        %s
+    ]
+
+    /// 把随包发布的插件装进沙盒（首次启动、无网络也能用）
     func installBundledPlugins() async {
         guard plugins.isEmpty, !isWorking else { return }
-        let bundled = Bundle.main.urls(forResourcesWithExtension: "js", subdirectory: "BundledPlugins") ?? []
+        // 项目用 fileSystemSynchronizedGroups，.js 会被平铺拷到 bundle 根目录，
+        // 所以这里不按子目录找，而是按文件名白名单在根目录挑，
+        // 免得把 MusicFreeVendor.js 这类运行库也当成插件装上。
+        let bundled = (Bundle.main.urls(forResourcesWithExtension: "js", subdirectory: nil) ?? [])
+            .filter { Self.bundledPluginNames.contains($0.deletingPathExtension().lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !bundled.isEmpty else { return }
         isWorking = true
         var failures: [String] = []
-        let ordered = bundled.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for (index, url) in ordered.enumerated() {
+        for (index, url) in bundled.enumerated() {
             statusMessage = String(
-                format: String(localized: "正在安装内置插件（%d/%d）"),
+                format: String(localized: "正在安装内置插件（%%d/%%d）"),
                 index + 1,
-                ordered.count
+                bundled.count
             )
             do {
                 guard let data = try? Data(contentsOf: url),
@@ -362,7 +371,9 @@ BUILTIN_INSTALL_SRC = '''    /// 把随包发布的插件装进沙盒（首次�
         if !failures.isEmpty { lastError = failures.joined(separator: "\\n") }
     }
 
-'''
+''' % ",\n        ".join('"%s"' % n for n in sorted(
+    f[:-3] for f in (os.listdir(PLUGIN_DIR) if os.path.isdir(PLUGIN_DIR) else []) if f.endswith(".js")
+))
 
 
 RELAY_BASE = "http://38.92.9.209/mj/proxy"
@@ -558,7 +569,12 @@ def download_error_diagnostics(src):
 
 
 def rename_app(src):
-    """把显示名改成 MJ（Info.plist + 两套 InfoPlist.strings）。"""
+    """把显示名改成 MJ。
+
+    只改 CFBundleDisplayName（+ 两套 InfoPlist.strings）：
+    iOS 桌面图标名优先读 CFBundleDisplayName，读不到才回退 CFBundleName。
+    CFBundleName 用的是 $(PRODUCT_NAME)=sonnets，和 CFBundleExecutable 指向的
+    可执行文件名一致，动它会导致启动失败，所以保留不动。"""
     plist = os.path.join(src, "sonnets", "AppInfo.plist")
     if os.path.isfile(plist):
         with open(plist, "r", encoding="utf-8", errors="replace") as fh:
@@ -570,7 +586,7 @@ def rename_app(src):
         )
         with open(plist, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        info("display name -> %s (AppInfo.plist)" % APP_DISPLAY_NAME)
+        info("display name -> %s (CFBundleDisplayName)" % APP_DISPLAY_NAME)
 
     for lproj in ("zh-Hans.lproj", "en.lproj"):
         p = os.path.join(src, "sonnets", lproj, "InfoPlist.strings")
