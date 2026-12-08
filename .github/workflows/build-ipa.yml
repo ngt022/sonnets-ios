@@ -36,14 +36,21 @@ jobs:
           set -euo pipefail
           echo "== installed Xcodes =="
           ls -1 /Applications | grep -i '^Xcode' || true
-          # 选一个装了 iOS 26 SDK 的 Xcode；没有就回退默认
-          for cand in /Applications/Xcode_26.*.app /Applications/Xcode.app; do
-            if [ -d "$cand" ]; then DEVELOPER_DIR="$cand/Contents/Developer"; break; fi
+          # 挑版本号最高的 Xcode：26.0.1 上常缺 iOS 平台包，会报
+          # "iOS 26.0 is not installed. Please download and install the platform"
+          BEST=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            v="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo 0)"
+            if [ -n "$v" ]; then BEST="${BEST}${v}|${app}"$'\n'; fi
           done
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
-          sudo xcode-select -s "$DEVELOPER_DIR"
+          CHOSEN="$(printf '%s' "$BEST" | sort -t'|' -k1,1V | tail -1 | cut -d'|' -f2)"
+          echo "CHOSEN=$CHOSEN"
+          sudo xcode-select -s "$CHOSEN/Contents/Developer"
           xcodebuild -version
-          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "== installed platforms =="
+          xcodebuild -showsdks | grep -i ios || true
+          xcrun --sdk iphoneos --show-sdk-version
           sw_vers
 
       - name: Clone upstream
@@ -68,23 +75,35 @@ jobs:
         working-directory: src
         run: |
           set -o pipefail
-          xcodebuild \
-            -project sonnets.xcodeproj \
-            -scheme sonnets \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            -clonedSourcePackagesDirPath build/spm \
-            ENABLE_ON_DEMAND_RESOURCES=NO \
-            ASSETCATALOG_COMPILER_SKIP_APP_STORE_DEPLOYMENT=YES \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS="" \
-            DEVELOPMENT_TEAM="" \
-            ENABLE_BITCODE=NO \
-            build 2>&1 | tee ../build.log
+          # 先试着用 generic/platform=iOS；若 runner 缺 iOS 平台包
+          # （"iOS 26.0 is not installed"），回退到纯 -sdk iphoneos 构建。
+          common=(
+            -project sonnets.xcodeproj
+            -scheme sonnets
+            -configuration Release
+            -sdk iphoneos
+            -derivedDataPath build
+            -clonedSourcePackagesDirPath build/spm
+            ENABLE_ON_DEMAND_RESOURCES=NO
+            ASSETCATALOG_COMPILER_SKIP_APP_STORE_DEPLOYMENT=YES
+            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGN_IDENTITY=
+            CODE_SIGN_ENTITLEMENTS=
+            DEVELOPMENT_TEAM=
+            ENABLE_BITCODE=NO
+          )
+          set +e
+          xcodebuild "${common[@]}" -destination 'generic/platform=iOS' build 2>&1 | tee ../build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ] && grep -q 'is not installed. Please download and install the platform' ../build.log; then
+            echo "== destination unavailable, retrying with -sdk iphoneos only =="
+            xcodebuild "${common[@]}" build 2>&1 | tee ../build.log
+            rc=${PIPESTATUS[0]}
+          fi
+          set -e
+          echo "xcodebuild exit=$rc"
+          exit $rc
 
       - name: Package IPA
         run: |
