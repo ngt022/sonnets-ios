@@ -20,10 +20,15 @@ Idempotent: re-running does not stack changes.
 import json
 import os
 import re
+import shutil
 import sys
 
 MIN_SUPPORTED = 18.0
 BUNDLE_ID = "com.sideload.sonnets"
+APP_DISPLAY_NAME = "MJ"
+
+PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "plugins", "dist")
 
 # 自托管插件源 → 官方镜像 → 社区聚合（按顺序回落）
 PLUGIN_SOURCES = [
@@ -329,6 +334,160 @@ def patch_plugin_source(src):
     info("plugin source -> %s (+%d mirrors)" % (primary, len(PLUGIN_SOURCES) - 1))
 
 
+BUILTIN_INSTALL_SRC = '''    /// 把随包发布的插件装进沙盒（首次启动、无网络也能用）
+    func installBundledPlugins() async {
+        guard plugins.isEmpty, !isWorking else { return }
+        let bundled = Bundle.main.urls(forResourcesWithExtension: "js", subdirectory: "BundledPlugins") ?? []
+        guard !bundled.isEmpty else { return }
+        isWorking = true
+        var failures: [String] = []
+        let ordered = bundled.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for (index, url) in ordered.enumerated() {
+            statusMessage = String(
+                format: String(localized: "正在安装内置插件（%d/%d）"),
+                index + 1,
+                ordered.count
+            )
+            do {
+                guard let data = try? Data(contentsOf: url),
+                      let code = String(data: data, encoding: .utf8) else { continue }
+                _ = try await installPlugin(code: code, sourceURL: nil)
+            } catch {
+                failures.append("\\(url.lastPathComponent)：\\(error.localizedDescription)")
+            }
+        }
+        isWorking = false
+        statusMessage = ""
+        if !failures.isEmpty { lastError = failures.joined(separator: "\\n") }
+    }
+
+'''
+
+
+def bundle_plugins(src):
+    """把 plugins/dist/*.js 放进 App bundle 的 BundledPlugins/ 资源目录，
+    并在 PluginManager 里加一个从本地安装的入口，bootstrap 时先跑它。"""
+    if not os.path.isdir(PLUGIN_DIR):
+        info("plugins/dist missing, skip bundled plugins")
+        return 0
+
+    dest = os.path.join(src, "sonnets", "BundledPlugins")
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(dest, exist_ok=True)
+
+    count = 0
+    for name in sorted(os.listdir(PLUGIN_DIR)):
+        if not name.endswith(".js"):
+            continue
+        shutil.copyfile(os.path.join(PLUGIN_DIR, name), os.path.join(dest, name))
+        count += 1
+    info("bundled %d plugin files -> sonnets/BundledPlugins/" % count)
+
+    path = os.path.join(src, "sonnets", "Services", "PluginManager.swift")
+    if not os.path.isfile(path):
+        info("PluginManager.swift not found, skip bundled install hook")
+        return count
+
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+
+    if "func installBundledPlugins" not in text:
+        marker = "    func bootstrap() async {"
+        if marker in text:
+            text = text.replace(marker, BUILTIN_INSTALL_SRC + marker, 1)
+        else:
+            info("bootstrap() marker not found; bundled hook not injected")
+
+    if "await installBundledPlugins()" not in text:
+        text = re.sub(
+            r"(func bootstrap\(\) async \{\n)(\s*guard plugins\.isEmpty, !isWorking else \{ return \})",
+            r"\1        await installBundledPlugins()\n        if !plugins.isEmpty { return }\n\2",
+            text,
+            count=1,
+        )
+
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    info("bootstrap() now installs bundled plugins first")
+    return count
+
+
+def download_error_diagnostics(src):
+    """网络源拿到的如果是 HTML 错误页或空内容，给出可读原因，
+    别让用户只看到「插件无法解析」。"""
+    path = os.path.join(src, "sonnets", "Services", "PluginManager.swift")
+    if not os.path.isfile(path):
+        return
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+
+    helper = '''    /// 抓到的如果是 HTML（CDN 被劫持 / 返回错误页），换成可读的提示
+    private func describeParseFailure(_ data: Data) -> String {
+        let head = String(decoding: data.prefix(400), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = head.lowercased()
+        if lower.hasPrefix("<!doctype") || lower.hasPrefix("<html") {
+            return String(localized: "服务器返回了网页而不是插件列表（可能被网络劫持或该地址不可达），请换一个镜像地址")
+        }
+        if head.isEmpty {
+            return String(localized: "服务器返回了空内容，请检查网络或换一个镜像地址")
+        }
+        return String(localized: "返回内容不是有效的插件列表")
+    }
+
+'''
+    if "func describeParseFailure" not in text:
+        marker = "    private func looksLikeJavaScript(_ data: Data) -> Bool {"
+        if marker in text:
+            text = text.replace(marker, helper + marker, 1)
+
+    old = "        let descriptors = try parseSource(data: data, baseURL: url)"
+    new = """        let descriptors: [PluginSourceDescriptor]
+        do {
+            descriptors = try parseSource(data: data, baseURL: url)
+        } catch {
+            throw PluginRuntimeError.invalidPlugin(describeParseFailure(data))
+        }"""
+    if old in text:
+        text = text.replace(old, new, 1)
+
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    info("parse failure now reports HTML / empty-body causes")
+
+
+def rename_app(src):
+    """把显示名改成 MJ（Info.plist + 两套 InfoPlist.strings）。"""
+    plist = os.path.join(src, "sonnets", "AppInfo.plist")
+    if os.path.isfile(plist):
+        with open(plist, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        text = re.sub(
+            r"(<key>CFBundleDisplayName</key>\s*<string>)[^<]*(</string>)",
+            r"\g<1>%s\g<2>" % APP_DISPLAY_NAME,
+            text,
+        )
+        with open(plist, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        info("display name -> %s (AppInfo.plist)" % APP_DISPLAY_NAME)
+
+    for lproj in ("zh-Hans.lproj", "en.lproj"):
+        p = os.path.join(src, "sonnets", lproj, "InfoPlist.strings")
+        if not os.path.isfile(p):
+            continue
+        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        text = re.sub(
+            r'"CFBundleDisplayName"\s*=\s*"[^"]*"\s*;',
+            '"CFBundleDisplayName" = "%s";' % APP_DISPLAY_NAME,
+            text,
+        )
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        info("display name -> %s (%s)" % (APP_DISPLAY_NAME, lproj))
+
+
 FORBIDDEN_PATTERNS = [
     r"\.tabBarMinimizeBehavior\s*\(",
     r"\.tabViewBottomAccessory\s*\(",
@@ -391,6 +550,9 @@ def main():
     strip_icon_appearances(src)
     upgrade_availability_guards(src)
     patch_plugin_source(src)
+    download_error_diagnostics(src)
+    bundle_plugins(src)
+    rename_app(src)
     assert_upstream_apis(src)
     info("done")
 
