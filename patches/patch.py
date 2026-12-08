@@ -3,14 +3,20 @@
 """
 Patch upstream `deepinerrrr/sonnets` for an unsigned CI build.
 
-做了什么（全部幂等，重复跑不会叠加）：
-1. 部署目标 IPHONEOS_DEPLOYMENT_TARGET 从 26.x 降到 MIN_IOS（默认 18.0）
-2. 删掉 DEVELOPMENT_TEAM（上游是作者自己的 4GZ5H8SQ5W，留着会让 xcodebuild 去要证书）
-3. 把 CODE_SIGN_STYLE 改成 Manual、关掉自动签名
-4. PRODUCT_BUNDLE_IDENTIFIER 换成中性的 com.sideload.sonnets
-5. 关闭 ENABLE_USER_SCRIPT_SANDBOXING（避免个别 $() 脚本阶段被沙箱挡）
-6. 校验：MIN_IOS < 18 直接报错退出（代码里用了 iOS 18 才有的 Tab(_:systemImage:value:)）
+Idempotent: re-running does not stack changes.
+
+1. IPHONEOS_DEPLOYMENT_TARGET  -> MIN_IOS (default 18.0)
+2. remove DEVELOPMENT_TEAM      (upstream ships the author's team id)
+3. CODE_SIGN_STYLE              -> Manual
+4. PRODUCT_BUNDLE_IDENTIFIER    -> com.sideload.sonnets
+5. ENABLE_USER_SCRIPT_SANDBOXING-> NO
+6. ENABLE_ON_DEMAND_RESOURCES   -> NO  (stops actool "thinned" variant, which
+   needs an iphonesimulator runtime that CI runners do not have)
+7. write a shared xcscheme      (upstream has none, so -scheme fails)
+8. trim AppIcon to a single default 1024 asset (dark/tinted variants trip actool)
+9. static check: every iOS 26 API must sit behind an availability guard
 """
+import json
 import os
 import re
 import sys
@@ -19,12 +25,16 @@ MIN_SUPPORTED = 18.0
 BUNDLE_ID = "com.sideload.sonnets"
 
 
-def die(msg: str) -> None:
+def die(msg):
     sys.stderr.write("[patch] ERROR: %s\n" % msg)
     sys.exit(1)
 
 
-def patch_pbxproj(path: str, min_ios: str) -> None:
+def info(msg):
+    print("[patch] %s" % msg)
+
+
+def patch_pbxproj(path, min_ios):
     with open(path, "r", encoding="utf-8") as fh:
         text = fh.read()
     original = text
@@ -38,14 +48,12 @@ def patch_pbxproj(path: str, min_ios: str) -> None:
         text,
     )
 
-    # 2) kill DEVELOPMENT_TEAM
-    text = re.sub(r"\n\s*DEVELOPMENT_TEAM\s*=\s*[A-Za-z0-9]+\s*;", "", text)
+    # 2) drop DEVELOPMENT_TEAM
+    text = re.sub(r"\n[ \t]*DEVELOPMENT_TEAM\s*=\s*[A-Za-z0-9]+\s*;", "", text)
 
     # 3) manual signing
     text = re.sub(
-        r"CODE_SIGN_STYLE\s*=\s*Automatic\s*;",
-        "CODE_SIGN_STYLE = Manual;",
-        text,
+        r"CODE_SIGN_STYLE\s*=\s*Automatic\s*;", "CODE_SIGN_STYLE = Manual;", text
     )
 
     # 4) neutral bundle id
@@ -55,19 +63,32 @@ def patch_pbxproj(path: str, min_ios: str) -> None:
         text,
     )
 
-    # 5) user script sandboxing
+    # 5) script sandbox off
     text = re.sub(
         r"ENABLE_USER_SCRIPT_SANDBOXING\s*=\s*YES\s*;",
         "ENABLE_USER_SCRIPT_SANDBOXING = NO;",
         text,
     )
 
+    # 6) on-demand resources off
+    if "ENABLE_ON_DEMAND_RESOURCES" in text:
+        text = re.sub(
+            r"ENABLE_ON_DEMAND_RESOURCES\s*=\s*YES\s*;",
+            "ENABLE_ON_DEMAND_RESOURCES = NO;",
+            text,
+        )
+    else:
+        text = text.replace(
+            "ENABLE_USER_SCRIPT_SANDBOXING = NO;",
+            "ENABLE_USER_SCRIPT_SANDBOXING = NO;\n\t\t\t\tENABLE_ON_DEMAND_RESOURCES = NO;",
+        )
+
     if text == original:
         sys.stderr.write("[patch] pbxproj unchanged (already patched?)\n")
 
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-    print("[patch] patched %s -> iOS %s, bundle %s" % (path, min_ios, BUNDLE_ID))
+    info("patched %s -> iOS %s, bundle %s" % (path, min_ios, BUNDLE_ID))
 
 
 SCHEME_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -148,22 +169,19 @@ SCHEME_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def ensure_shared_scheme(src: str) -> None:
-    """上游没提交 shared scheme，CI 里 `-scheme` 找不到目标；这里补一个。"""
+def ensure_shared_scheme(src):
     proj_name = "sonnets.xcodeproj"
     pbx = os.path.join(src, proj_name, "project.pbxproj")
     with open(pbx, "r", encoding="utf-8") as fh:
         text = fh.read()
 
-    # PBXNativeTarget 段的 UUID + name
     m = re.search(
-        r"([0-9A-F]{24})\s*/\*\s*(\w+)\s*\*/\s*=\s*\{\s*isa = PBXNativeTarget;",
-        text,
+        r"([0-9A-Fa-f]{24})\s*/\*\s*(\w+)\s*\*/\s*=\s*\{\s*isa = PBXNativeTarget;", text
     )
     if not m:
         die("cannot locate PBXNativeTarget in pbxproj")
     blueprint, target_name = m.group(1), m.group(2)
-    print("[patch] native target %s = %s" % (target_name, blueprint))
+    info("native target %s = %s" % (target_name, blueprint))
 
     scheme = SCHEME_TEMPLATE.format(
         blueprint=blueprint, name=target_name, project=proj_name
@@ -173,44 +191,76 @@ def ensure_shared_scheme(src: str) -> None:
     scheme_path = os.path.join(scheme_dir, target_name + ".xcscheme")
     with open(scheme_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(scheme)
-    print("[patch] wrote shared scheme %s" % scheme_path)
+    info("wrote shared scheme %s" % scheme_path)
 
 
-def assert_upstream_apis(src: str) -> None:
-    """确认上游仍然只依赖 iOS 18 以内的 API（若上游升级了，这里会先报警）。"""
-    forbidden = [
-        r"\.tabBarMinimizeBehavior\s*\(",
-        r"\.tabViewBottomAccessory\s*\(",
-        r"\.glassEffect\w*\s*\(",
-        r"GlassEffectContainer\s*\(",
-        r"\.tabViewBottomAccessoryPlacement",
-    ]
+def strip_icon_appearances(src):
+    appicon = os.path.join(src, "sonnets", "Assets.xcassets", "AppIcon.appiconset")
+    contents = os.path.join(appicon, "Contents.json")
+    if not os.path.isfile(contents):
+        info("no AppIcon Contents.json, skip icon patch")
+        return
+
+    payload = {
+        "images": [
+            {
+                "filename": "AppIcon-Default.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024",
+            }
+        ],
+        "info": {"author": "xcode", "version": 1},
+    }
+    with open(contents, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+
+    for name in ("AppIcon-Dark.png", "AppIcon-Tinted.png"):
+        p = os.path.join(appicon, name)
+        if os.path.isfile(p):
+            os.remove(p)
+            info("removed %s" % name)
+    info("AppIcon trimmed to a single default 1024 asset")
+
+
+FORBIDDEN_PATTERNS = [
+    r"\.tabBarMinimizeBehavior\s*\(",
+    r"\.tabViewBottomAccessory\s*\(",
+    r"\.tabViewBottomAccessoryPlacement",
+    r"\.glassEffect\w*\s*\(",
+    r"GlassEffectContainer\s*\(",
+]
+
+
+def assert_upstream_apis(src):
     offenders = []
     for root, _dirs, files in os.walk(os.path.join(src, "sonnets")):
         for name in files:
             if not name.endswith(".swift"):
                 continue
             full = os.path.join(root, name)
-            with open(full, "r", encoding="utf-8") as fh:
+            with open(full, "r", encoding="utf-8", errors="replace") as fh:
                 lines = fh.readlines()
             for idx, line in enumerate(lines):
-                for pat in forbidden:
+                for pat in FORBIDDEN_PATTERNS:
                     if not re.search(pat, line):
                         continue
-                    window = "".join(lines[max(0, idx - 25): idx + 1])
+                    window = "".join(lines[max(0, idx - 25) : idx + 1])
                     if "available(iOS 26" not in window:
                         offenders.append(
-                            "%s:%d %s" % (os.path.relpath(full, src), idx + 1, line.strip())
+                            "%s:%d %s"
+                            % (os.path.relpath(full, src), idx + 1, line.strip())
                         )
     if offenders:
-        sys.stderr.write("[patch] WARNING: iOS 26 API without availability guard:\n")
+        sys.stderr.write("[patch] WARNING: iOS 26 API without a guard:\n")
         for item in offenders[:20]:
             sys.stderr.write("  %s\n" % item)
     else:
-        print("[patch] availability check ok (all iOS 26 APIs are guarded)")
+        info("availability check ok (all iOS 26 APIs are guarded)")
 
 
-def main() -> None:
+def main():
     if len(sys.argv) < 3:
         die("usage: patch.py <src_dir> <min_ios>")
     src = os.path.abspath(sys.argv[1])
@@ -222,8 +272,9 @@ def main() -> None:
         die("min_ios is not a number: %r" % min_ios)
     if min_float < MIN_SUPPORTED:
         die(
-            "min_ios %s < %.1f: upstream uses iOS 18-only SwiftUI Tab API; "
-            "use 18.0 or higher" % (min_ios, MIN_SUPPORTED)
+            "min_ios %s < %.1f: upstream uses the iOS 18-only SwiftUI "
+            "Tab(_:systemImage:value:) API; use 18.0 or higher"
+            % (min_ios, MIN_SUPPORTED)
         )
 
     proj = os.path.join(src, "sonnets.xcodeproj", "project.pbxproj")
@@ -232,8 +283,9 @@ def main() -> None:
 
     patch_pbxproj(proj, min_ios)
     ensure_shared_scheme(src)
+    strip_icon_appearances(src)
     assert_upstream_apis(src)
-    print("[patch] done")
+    info("done")
 
 
 if __name__ == "__main__":

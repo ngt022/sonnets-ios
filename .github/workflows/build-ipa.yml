@@ -76,6 +76,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             -clonedSourcePackagesDirPath build/spm \
+            ENABLE_ON_DEMAND_RESOURCES=NO \
+            ASSETCATALOG_COMPILER_SKIP_APP_STORE_DEPLOYMENT=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
