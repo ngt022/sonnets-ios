@@ -1,0 +1,131 @@
+name: Build Unsigned IPA
+
+# 从上游 deepinerrrr/sonnets（原生 iOS + MusicFree 插件协议的播放器）拉源码，
+# 打补丁后产出未签名 IPA，供 Sideloadly / AltStore / TrollStore / 自签工具使用。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '上游 git ref（默认 main）'
+        required: false
+        default: main
+      min_ios:
+        description: '最低 iOS 版本（部署目标）'
+        required: false
+        default: '18.0'
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: https://github.com/deepinerrrr/sonnets.git
+
+jobs:
+  build:
+    name: xcodebuild → ipa
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout ci repo
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          echo "== installed Xcodes =="
+          ls -1 /Applications | grep -i '^Xcode' || true
+          # 选一个装了 iOS 26 SDK 的 Xcode；没有就回退默认
+          for cand in /Applications/Xcode_26.*.app /Applications/Xcode.app; do
+            if [ -d "$cand" ]; then DEVELOPER_DIR="$cand/Contents/Developer"; break; fi
+          done
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+          sudo xcode-select -s "$DEVELOPER_DIR"
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          sw_vers
+
+      - name: Clone upstream
+        run: |
+          set -euo pipefail
+          REF="${{ github.event.inputs.ref || 'main' }}"
+          git clone --depth 1 --branch "$REF" "$UPSTREAM_REPO" src
+          ( cd src && git rev-parse HEAD ) | tee UPSTREAM_SHA.txt
+          echo "upstream commit: $(cat UPSTREAM_SHA.txt)"
+
+      - name: Patch for unsigned CI build
+        env:
+          MIN_IOS: ${{ github.event.inputs.min_ios || '18.0' }}
+        run: |
+          set -euo pipefail
+          bash patches/apply.sh "$PWD/src" "$MIN_IOS"
+          echo "== patched key settings =="
+          grep -nE 'IPHONEOS_DEPLOYMENT_TARGET|PRODUCT_BUNDLE_IDENTIFIER|DEVELOPMENT_TEAM' \
+            "$PWD/src/sonnets.xcodeproj/project.pbxproj" | head -40
+
+      - name: Build (Release, iphoneos, unsigned)
+        working-directory: src
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project sonnets.xcodeproj \
+            -scheme sonnets \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/spm \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_BITCODE=NO \
+            build 2>&1 | tee ../build.log
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP_DIR="src/build/Build/Products/Release-iphoneos"
+          ls -la "$APP_DIR"
+          APP_PATH="$(find "$APP_DIR" -maxdepth 1 -name '*.app' -type d | head -1)"
+          echo "app=$APP_PATH"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP_PATH" out/Payload/
+          # 去掉可能残留的签名/描述文件，保证是干净的未签名包
+          rm -rf out/Payload/*.app/_CodeSignature out/Payload/*.app/embedded.mobileprovision || true
+          VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist" 2>/dev/null || echo 1.0.0)"
+          echo "version=$VER" >> "$GITHUB_ENV"
+          ( cd out && zip -qry "Sonnets-${VER}-unsigned.ipa" Payload )
+          ls -lh out
+          shasum -a 256 out/*.ipa | tee out/SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonnets-unsigned-ipa
+          path: |
+            out/*.ipa
+            out/SHA256SUMS.txt
+            build.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Sonnets unsigned IPA (run ${{ github.run_number }})
+          body: |
+            未签名 IPA，自己用工具（Sideloadly / AltStore / TrollStore 等）签名安装。
+
+            - upstream: ${{ env.UPSTREAM_REPO }}
+            - 版本: ${{ env.version }}
+            - 最低 iOS: ${{ github.event.inputs.min_ios || '18.0' }}
+            - workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: |
+            out/*.ipa
+            out/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          make_latest: true
