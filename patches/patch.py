@@ -5,16 +5,17 @@ Patch upstream `deepinerrrr/sonnets` for an unsigned CI build.
 
 Idempotent: re-running does not stack changes.
 
-1. IPHONEOS_DEPLOYMENT_TARGET  -> MIN_IOS (default 18.0)
-2. remove DEVELOPMENT_TEAM      (upstream ships the author's team id)
-3. CODE_SIGN_STYLE              -> Manual
-4. PRODUCT_BUNDLE_IDENTIFIER    -> com.sideload.sonnets
-5. ENABLE_USER_SCRIPT_SANDBOXING-> NO
-6. ENABLE_ON_DEMAND_RESOURCES   -> NO  (stops actool "thinned" variant, which
-   needs an iphonesimulator runtime that CI runners do not have)
-7. write a shared xcscheme      (upstream has none, so -scheme fails)
-8. trim AppIcon to a single default 1024 asset (dark/tinted variants trip actool)
-9. static check: every iOS 26 API must sit behind an availability guard
+1.  IPHONEOS_DEPLOYMENT_TARGET   -> MIN_IOS (default 18.0)
+2.  remove DEVELOPMENT_TEAM       (upstream ships the author's team id)
+3.  CODE_SIGN_STYLE               -> Manual
+4.  PRODUCT_BUNDLE_IDENTIFIER     -> com.sideload.sonnets
+5.  ENABLE_USER_SCRIPT_SANDBOXING -> NO
+6.  ENABLE_ON_DEMAND_RESOURCES    -> NO  (stops actool "thinned" variant, which
+    needs an iphonesimulator runtime that CI runners do not have)
+7.  write a shared xcscheme       (upstream has none, so -scheme fails)
+8.  trim AppIcon to a single default 1024 asset (dark/tinted variants trip actool)
+9.  raise iOS 26.0 availability guards to 26.1 where the API actually needs it
+10. replace the flaky default plugin source with a self-hosted mirror chain
 """
 import json
 import os
@@ -23,6 +24,14 @@ import sys
 
 MIN_SUPPORTED = 18.0
 BUNDLE_ID = "com.sideload.sonnets"
+
+# 自托管插件源 → 官方镜像 → 社区聚合（按顺序回落）
+PLUGIN_SOURCES = [
+    "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/plugins.json",
+    "https://raw.githubusercontent.com/ngt022/sonnets-ios/main/plugins/plugins.json",
+    "https://raw.gitcode.com/maotoumao/MusicFreePlugins/raw/master/plugins.json",
+    "https://musicfreepluginshub.2020818.xyz/plugins.json",
+]
 
 
 def die(msg):
@@ -225,18 +234,15 @@ def strip_icon_appearances(src):
 
 
 def upgrade_availability_guards(src):
-    """上游把 tabViewBottomAccessory / tabViewBottomAccessoryPlacement 放在
-    `if #available(iOS 26.0, *)` 里，但这些 API 实际是 iOS 26.1 才有的，
-    Xcode 26.6 编译直接报 'is only available in iOS 26.1 or newer'。
-    这里把用到它们的整块守卫从 26.0 提到 26.1。"""
+    """tabViewBottomAccessory / tabBarMinimizeBehavior 实际是 iOS 26.1 才有的，
+    上游写在 `if #available(iOS 26.0, *)` 里，Xcode 26.6 会直接编译失败。"""
     needles = (
         "tabViewBottomAccessory",
         "tabViewBottomAccessoryPlacement",
         "tabBarMinimizeBehavior",
     )
     changed = []
-    root_dir = os.path.join(src, "sonnets")
-    for root, _dirs, files in os.walk(root_dir):
+    for root, _dirs, files in os.walk(os.path.join(src, "sonnets")):
         for name in files:
             if not name.endswith(".swift"):
                 continue
@@ -261,7 +267,66 @@ def upgrade_availability_guards(src):
     if changed:
         info("raised iOS 26.0 -> 26.1 guard in: %s" % ", ".join(changed))
     else:
-        info("no accessibility guard needed raising")
+        info("no availability guard needed raising")
+
+
+def patch_plugin_source(src):
+    """默认插件源换成本仓库的自托管索引，并加镜像回落链。"""
+    path = os.path.join(src, "sonnets", "Services", "PluginManager.swift")
+    if not os.path.isfile(path):
+        info("PluginManager.swift not found, skip plugin source patch")
+        return
+
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+
+    primary = PLUGIN_SOURCES[0]
+    mirrors = ",\n        ".join('"%s"' % u for u in PLUGIN_SOURCES[1:])
+
+    new_block = (
+        'static let defaultSourceURL = "%s"\n'
+        "    /// 默认源不可达时按顺序回落（第一个源挂了自动换下一个）\n"
+        "    static let defaultSourceMirrors: [String] = [\n        %s\n    ]"
+    ) % (primary, mirrors)
+
+    text = re.sub(
+        r'static let defaultSourceURL\s*=\s*"[^"]*"',
+        new_block,
+        text,
+        count=1,
+    )
+
+    # bootstrap：主源 + 镜像逐个尝试，全部失败才报错
+    bootstrap_new = """    func bootstrap() async {
+        guard plugins.isEmpty, !isWorking else { return }
+        let chain = [Self.defaultSourceURL] + Self.defaultSourceMirrors
+        var failures: [String] = []
+        for source in chain {
+            do {
+                try await importSource(source, title: String(localized: "MusicFree 插件中心"))
+                return
+            } catch {
+                failures.append(source)
+                continue
+            }
+        }
+        lastError = String(
+            format: String(localized: "插件源全部不可达（已尝试 %d 个地址），可在设置里手动填入"),
+            failures.count
+        )
+    }"""
+
+    text = re.sub(
+        r"    func bootstrap\(\) async \{.*?\n    \}",
+        bootstrap_new,
+        text,
+        count=1,
+        flags=re.S,
+    )
+
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    info("plugin source -> %s (+%d mirrors)" % (primary, len(PLUGIN_SOURCES) - 1))
 
 
 FORBIDDEN_PATTERNS = [
@@ -325,6 +390,7 @@ def main():
     ensure_shared_scheme(src)
     strip_icon_appearances(src)
     upgrade_availability_guards(src)
+    patch_plugin_source(src)
     assert_upstream_apis(src)
     info("done")
 
