@@ -1,29 +1,11 @@
 {
-  "desc": "MJ 音源插件合集（自托管，24 个）",
+  "desc": "MJ 音源插件（6 个，服务器实测可用）",
   "plugins": [
     { "name": "5sing", "url": "dist/5sing.js", "version": "0.0.3" },
     { "name": "Audiomack", "url": "dist/audiomack.js", "version": "0.0.2" },
-    { "name": "bilibili", "url": "dist/bilibili.js", "version": "0.3.0" },
-    { "name": "歌词千寻", "url": "dist/geciqianxun.js", "version": "0.0.0" },
-    { "name": "歌词网", "url": "dist/geciwang.js", "version": "0.0.0" },
-    { "name": "歌曲宝", "url": "dist/gequbao.js", "version": "0.0.6" },
     { "name": "好听轻音乐", "url": "dist/htqyy.js", "version": "0.1.0" },
-    { "name": "快手", "url": "dist/kuaishou.js", "version": "0.0.2" },
-    { "name": "酷狗", "url": "dist/kugou.js", "version": "0.1.4" },
     { "name": "猫耳FM", "url": "dist/maoerfm.js", "version": "0.1.4" },
-    { "name": "W电台", "url": "dist/musicfreeplugin-neteaseradiomaster.js", "version": "0.0.2" },
-    { "name": "Navidrome", "url": "dist/navidrome.js", "version": "0.0.0" },
-    { "name": "书音FM", "url": "dist/shuyinfm.js", "version": "0.3.6" },
-    { "name": "suno", "url": "dist/suno.js", "version": "0.0.0" },
     { "name": "udio", "url": "dist/udio.js", "version": "0.0.0" },
-    { "name": "WebDAV", "url": "dist/webdav.js", "version": "0.0.2" },
-    { "name": "W音乐", "url": "dist/wy.js", "version": "0.2.3" },
-    { "name": "小枸音乐", "url": "dist/xiaogou.js", "version": "0.0.2" },
-    { "name": "小蜜音乐", "url": "dist/xiaomi.js", "version": "0.0.2" },
-    { "name": "小秋音乐", "url": "dist/xiaoqiu.js", "version": "0.0.2" },
-    { "name": "小蜗音乐", "url": "dist/xiaowo.js", "version": "0.0.2" },
-    { "name": "小芸音乐", "url": "dist/xiaoyun.js", "version": "0.0.2" },
-    { "name": "音悦台", "url": "dist/yinyuetai.js", "version": "0.0.1" },
-    { "name": "Youtube", "url": "dist/youtube.js", "version": "0.0.1" }
+    { "name": "Navidrome", "url": "dist/navidrome.js", "version": "0.0.0" }
   ]
 }

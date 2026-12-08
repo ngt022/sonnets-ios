@@ -1,29 +1,11 @@
 {
-  "desc": "MJ 音源插件合集（自托管，24 个）",
+  "desc": "MJ 音源插件（6 个，服务器实测可用）",
   "plugins": [
-    { "name": "5sing", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/5sing.js", "version": "0.0.3" },
-    { "name": "Audiomack", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/audiomack.js", "version": "0.0.2" },
-    { "name": "bilibili", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/bilibili.js", "version": "0.3.0" },
-    { "name": "歌词千寻", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/geciqianxun.js", "version": "0.0.0" },
-    { "name": "歌词网", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/geciwang.js", "version": "0.0.0" },
-    { "name": "歌曲宝", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/gequbao.js", "version": "0.0.6" },
-    { "name": "好听轻音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/htqyy.js", "version": "0.1.0" },
-    { "name": "快手", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/kuaishou.js", "version": "0.0.2" },
-    { "name": "酷狗", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/kugou.js", "version": "0.1.4" },
-    { "name": "猫耳FM", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/maoerfm.js", "version": "0.1.4" },
-    { "name": "W电台", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/musicfreeplugin-neteaseradiomaster.js", "version": "0.0.2" },
-    { "name": "Navidrome", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/navidrome.js", "version": "0.0.0" },
-    { "name": "书音FM", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/shuyinfm.js", "version": "0.3.6" },
-    { "name": "suno", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/suno.js", "version": "0.0.0" },
-    { "name": "udio", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/udio.js", "version": "0.0.0" },
-    { "name": "WebDAV", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/webdav.js", "version": "0.0.2" },
-    { "name": "W音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/wy.js", "version": "0.2.3" },
-    { "name": "小枸音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/xiaogou.js", "version": "0.0.2" },
-    { "name": "小蜜音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/xiaomi.js", "version": "0.0.2" },
-    { "name": "小秋音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/xiaoqiu.js", "version": "0.0.2" },
-    { "name": "小蜗音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/xiaowo.js", "version": "0.0.2" },
-    { "name": "小芸音乐", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/xiaoyun.js", "version": "0.0.2" },
-    { "name": "音悦台", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/yinyuetai.js", "version": "0.0.1" },
-    { "name": "Youtube", "url": "https://cdn.jsdelivr.net/gh/ngt022/sonnets-ios@main/plugins/dist/youtube.js", "version": "0.0.1" }
+    { "name": "5sing", "url": "dist/5sing.js", "version": "0.0.3" },
+    { "name": "Audiomack", "url": "dist/audiomack.js", "version": "0.0.2" },
+    { "name": "好听轻音乐", "url": "dist/htqyy.js", "version": "0.1.0" },
+    { "name": "猫耳FM", "url": "dist/maoerfm.js", "version": "0.1.4" },
+    { "name": "udio", "url": "dist/udio.js", "version": "0.0.0" },
+    { "name": "Navidrome", "url": "dist/navidrome.js", "version": "0.0.0" }
   ]
 }

@@ -365,6 +365,88 @@ BUILTIN_INSTALL_SRC = '''    /// 把随包发布的插件装进沙盒（首次�
 '''
 
 
+RELAY_BASE = "http://38.92.9.209/mj/proxy"
+
+RELAY_HELPER = '''
+    // MARK: - 音频中转
+
+    /// 自建中转：补 Referer/UA 并透传 Range。
+    /// 很多音源地址要求特定 Referer，或屏蔽 AVPlayer 的 UA，直连拿不到数据。
+    static let relayBase = "%s"
+
+    /// 把播放地址包成中转地址；已经是中转地址、非 http(s) 的一律原样返回。
+    static func relayed(_ source: MediaSource) -> MediaSource {
+        let abs = source.url.absoluteString
+        guard abs.hasPrefix("http://") || abs.hasPrefix("https://") else { return source }
+        guard !abs.hasPrefix(relayBase) else { return source }
+
+        var components = URLComponents(string: relayBase)
+        var items: [URLQueryItem] = [URLQueryItem(name: "u", value: abs)]
+        if let referer = source.headers.first(where: {
+            $0.key.caseInsensitiveCompare("Referer") == .orderedSame
+        })?.value, !referer.isEmpty {
+            items.append(URLQueryItem(name: "r", value: referer))
+        }
+        components?.queryItems = items
+        guard let relayURL = components?.url else { return source }
+        // 头交给中转处理，两边都设会打架
+        return MediaSource(url: relayURL, headers: [:], quality: source.quality)
+    }
+''' % RELAY_BASE
+
+
+def wire_audio_relay(src):
+    """把 mediaSource() 的返回值全部经自建中转，解决「有地址也播不了」。"""
+    path = os.path.join(src, "sonnets", "Services", "PluginManager.swift")
+    if not os.path.isfile(path):
+        info("PluginManager.swift not found, skip relay")
+        return
+
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+
+    if "static func relayed(" in text:
+        info("audio relay already wired")
+        return
+
+    old = """                let headers = object["headers"]?.objectValue?.reduce(into: [String: String]()) { result, entry in
+                    if let value = entry.value.stringValue { result[entry.key] = value }
+                } ?? [:]
+                return MediaSource(url: url, headers: headers, quality: quality)
+            }
+        }
+        if let urlString = directURL(for: item, quality: quality), let url = URL(string: urlString) {
+            return MediaSource(url: url, headers: [:], quality: quality)
+        }"""
+
+    new = """                let headers = object["headers"]?.objectValue?.reduce(into: [String: String]()) { result, entry in
+                    if let value = entry.value.stringValue { result[entry.key] = value }
+                } ?? [:]
+                return Self.relayed(MediaSource(url: url, headers: headers, quality: quality))
+            }
+        }
+        if let urlString = directURL(for: item, quality: quality), let url = URL(string: urlString) {
+            return Self.relayed(MediaSource(url: url, headers: [:], quality: quality))
+        }"""
+
+    if old not in text:
+        sys.stderr.write("[patch] WARNING: mediaSource return block not found; relay NOT wired\n")
+        return
+
+    text = text.replace(old, new, 1)
+
+    anchor = "    func mediaSource(for item: MusicItem, quality: AudioQuality) async throws -> MediaSource {"
+    if anchor in text:
+        text = text.replace(anchor, RELAY_HELPER + "\n" + anchor, 1)
+    else:
+        sys.stderr.write("[patch] WARNING: mediaSource anchor missing\n")
+        return
+
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    info("audio relay wired -> %s" % RELAY_BASE)
+
+
 def bundle_plugins(src):
     """把 plugins/dist/*.js 放进 App bundle 的 BundledPlugins/ 资源目录，
     并在 PluginManager 里加一个从本地安装的入口，bootstrap 时先跑它。"""
@@ -570,6 +652,7 @@ def main():
     patch_plugin_source(src)
     download_error_diagnostics(src)
     bundle_plugins(src)
+    wire_audio_relay(src)
     rename_app(src)
     assert_upstream_apis(src)
     info("done")

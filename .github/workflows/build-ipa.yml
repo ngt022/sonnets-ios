@@ -13,6 +13,10 @@ on:
         description: '最低 iOS 版本（部署目标）'
         required: false
         default: '18.0'
+      runner:
+        description: 'runner 标签（macos-26 / macos-15 / macos-15-intel）'
+        required: false
+        default: macos-26
   push:
     branches: [main]
 
@@ -25,7 +29,7 @@ env:
 jobs:
   build:
     name: xcodebuild → ipa
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
     steps:
       - name: Checkout ci repo
