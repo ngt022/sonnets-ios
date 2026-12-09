@@ -1,5 +1,5 @@
 {
-  "desc": "MJ 音源插件（7 个，服务器实测可用）",
+  "desc": "MJ 音源插件（8 个，服务器实测可用）",
   "plugins": [
     {
       "name": "5sing",
@@ -12,6 +12,26 @@
       "version": "0.0.2"
     },
     {
+      "name": "JioSaavn",
+      "url": "dist/jiosaavn.js",
+      "version": "1.0.0"
+    },
+    {
+      "name": "Navidrome",
+      "url": "dist/navidrome.js",
+      "version": "0.0.0"
+    },
+    {
+      "name": "udio",
+      "url": "dist/udio.js",
+      "version": "0.0.0"
+    },
+    {
+      "name": "YouTube",
+      "url": "dist/youtube.js",
+      "version": "2.0.0"
+    },
+    {
       "name": "好听轻音乐",
       "url": "dist/htqyy.js",
       "version": "0.1.0"
@@ -20,21 +40,6 @@
       "name": "猫耳FM",
       "url": "dist/maoerfm.js",
       "version": "0.1.4"
-    },
-    {
-      "name": "udio",
-      "url": "dist/udio.js",
-      "version": "0.0.0"
-    },
-    {
-      "name": "Navidrome",
-      "url": "dist/navidrome.js",
-      "version": "0.0.0"
-    },
-    {
-      "name": "JioSaavn",
-      "url": "dist/jiosaavn.js",
-      "version": "1.0.0"
     }
   ]
 }
