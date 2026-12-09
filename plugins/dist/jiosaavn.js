@@ -1,9 +1,10 @@
 /**
- * JioSaavn 插件 v1.1.0（MusicFree 协议）
+ * JioSaavn 插件 v1.2.0（MusicFree 协议）
  *
- * 修复：Sonnets 的 JavaScriptCore 没有 URL / URLSearchParams，
- *       原来的 new URL() 会抛 "buildUrl 执行失败"。
- *       改成纯字符串拼接。
+ * 兼容性要点（Sonnets 的 JavaScriptCore 环境）：
+ *   - 没有 URL / URLSearchParams        -> 纯字符串拼 URL
+ *   - env 上没有 request 方法            -> 只用标准 fetch
+ *   - fetch 返回对象带 text()/json()
  */
 'use strict';
 
@@ -13,14 +14,9 @@ const API = 'https://www.jiosaavn.com/api.php';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-const QUALITY_SUFFIX = {
-  low: '_12',
-  standard: '_96',
-  high: '_160',
-  super: '_320',
-};
+const QUALITY_SUFFIX = { low: '_12', standard: '_96', high: '_160', super: '_320' };
 
-/** 纯字符串拼 URL，不依赖 URL/URLSearchParams */
+/** 纯字符串拼 URL，不依赖 URL / URLSearchParams */
 function buildUrl(endpoint, params) {
   let qs = '__call=' + encodeURIComponent(endpoint) +
     '&_format=json&_marker=0&api_version=4&ctx=web6dot0';
@@ -33,6 +29,21 @@ function buildUrl(endpoint, params) {
     }
   }
   return API + '?' + qs;
+}
+
+/** 统一走标准 fetch，返回解析后的 JSON */
+async function getJson(url, timeoutMs) {
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { 'User-Agent': UA, Accept: 'application/json' },
+  });
+  const text = await res.text();
+  if (!text) throw new Error('空响应（HTTP ' + res.status + '）');
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error('返回非 JSON（HTTP ' + res.status + '）：' + String(text).slice(0, 80));
+  }
 }
 
 function decryptMedia(enc) {
@@ -71,15 +82,12 @@ function decodeEntities(s) {
 
 function imageOf(link, size) {
   if (!link) return undefined;
-  return String(link)
-    .replace(/150x150|50x50/, size || '500x500')
-    .replace(/^http:\/\//, 'https://');
+  return String(link).replace(/150x150|50x50/, size || '500x500').replace(/^http:\/\//, 'https://');
 }
 
 function toMusicItem(raw) {
   const mi = raw.more_info || {};
   const enc = pick(mi, ['encrypted_media_url', 'encrypted_media_path']);
-  const plain = enc ? decryptMedia(enc) : null;
   return {
     id: pick(raw, ['id']) || enc,
     title: decodeEntities(pick(raw, ['song', 'title'])),
@@ -88,8 +96,7 @@ function toMusicItem(raw) {
     album: decodeEntities(pick(mi, ['album'])),
     duration: Number(pick(mi, ['duration'])) || 0,
     _enc: enc || '',
-    _plain: plain || '',
-    _perma: pick(raw, ['perma_url']),
+    _plain: enc ? (decryptMedia(enc) || '') : '',
   };
 }
 
@@ -124,18 +131,9 @@ function toSheetItem(raw) {
   };
 }
 
-function asJson(r) {
-  if (typeof r === 'string') {
-    try { return JSON.parse(r); } catch (e) { return null; }
-  }
-  return r;
-}
-
-const HDRS = { 'User-Agent': UA, Accept: 'application/json' };
-
 module.exports = {
   platform: 'JioSaavn',
-  version: '1.1.0',
+  version: '1.2.0',
   author: 'MJ',
   srcUrl: 'https://www.jiosaavn.com',
   cacheControl: 'no-cache',
@@ -148,21 +146,20 @@ module.exports = {
     const n = 20;
 
     if (type === 'album') {
-      const j = asJson(await env.request(buildUrl('search.getAlbumResults', { q: query, p: page, n: n }), { headers: HDRS, responseType: 'json' }));
+      const j = await getJson(buildUrl('search.getAlbumResults', { q: query, p: page, n: n }));
       return { isEnd: true, data: ((j && j.results) || []).map(toAlbumItem) };
     }
     if (type === 'artist') {
-      const j = asJson(await env.request(buildUrl('search.getArtistResults', { q: query, p: page, n: n }), { headers: HDRS, responseType: 'json' }));
+      const j = await getJson(buildUrl('search.getArtistResults', { q: query, p: page, n: n }));
       return { isEnd: true, data: ((j && j.results) || []).map(toArtistItem) };
     }
     if (type === 'sheet') {
-      const j = asJson(await env.request(buildUrl('search.getPlaylistResults', { q: query, p: page, n: n }), { headers: HDRS, responseType: 'json' }));
+      const j = await getJson(buildUrl('search.getPlaylistResults', { q: query, p: page, n: n }));
       return { isEnd: true, data: ((j && j.results) || []).map(toSheetItem) };
     }
 
-    const j = asJson(await env.request(buildUrl('search.getResults', { q: query, p: page, n: n }), { headers: HDRS, responseType: 'json' }));
-    if (!j) throw new Error('JioSaavn 返回内容无法解析');
-    const list = ((j.results) || []).map(toMusicItem).filter(function (x) { return x.id; });
+    const j = await getJson(buildUrl('search.getResults', { q: query, p: page, n: n }));
+    const list = ((j && j.results) || []).map(toMusicItem).filter(function (x) { return x.id; });
     return { isEnd: list.length < n, data: list };
   },
 
@@ -174,8 +171,7 @@ module.exports = {
     if (!plain && musicItem._enc) plain = decryptMedia(musicItem._enc);
 
     if (!plain && musicItem.id) {
-      const j = asJson(await env.request(
-        buildUrl('song.getDetails', { pids: musicItem.id }), { headers: HDRS, responseType: 'json' }));
+      const j = await getJson(buildUrl('song.getDetails', { pids: musicItem.id }));
       if (j) {
         const keys = Object.keys(j);
         const first = keys.length ? j[keys[0]] : null;
@@ -190,15 +186,13 @@ module.exports = {
     if (/_(12|48|96|160|320)\./.test(plain)) {
       url = plain.replace(/_(12|48|96|160|320)\./, suffix + '.');
     }
-
     return { url: url, quality: quality, headers: { 'User-Agent': UA } };
   },
 
   async getAlbumInfo(albumItem, page) {
     const id = albumItem && albumItem.id;
     if (!id) throw new Error('缺少 album id');
-    const j = asJson(await env.request(
-      buildUrl('content.getAlbumDetails', { albumid: id }), { headers: HDRS, responseType: 'json' }));
+    const j = await getJson(buildUrl('content.getAlbumDetails', { albumid: id }));
     const songs = ((j && j.songs) || []).map(toMusicItem).filter(function (x) { return x.id; });
     return { isEnd: true, albumItem: albumItem, musicList: songs };
   },
@@ -206,9 +200,9 @@ module.exports = {
   async getArtistWorks(artistItem, page, type) {
     const id = artistItem && artistItem.id;
     if (!id) throw new Error('缺少 artist id');
-    const j = asJson(await env.request(
-      buildUrl('artist.getArtistMoreSong', { artistId: id, page: page || 1, n_song: 20, n_album: 10 }),
-      { headers: HDRS, responseType: 'json' }));
+    const j = await getJson(buildUrl('artist.getArtistMoreSong', {
+      artistId: id, page: page || 1, n_song: 20, n_album: 10,
+    }));
     const songs = ((j && (j.topSongs || j.songs)) || []).map(toMusicItem).filter(function (x) { return x.id; });
     return { isEnd: songs.length < 20, musicList: songs };
   },
@@ -216,19 +210,15 @@ module.exports = {
   async getSheetInfo(sheetItem) {
     const id = sheetItem && sheetItem.id;
     if (!id) throw new Error('缺少 playlist id');
-    const j = asJson(await env.request(
-      buildUrl('playlist.getDetails', { listid: id }), { headers: HDRS, responseType: 'json' }));
+    const j = await getJson(buildUrl('playlist.getDetails', { listid: id }));
     const songs = ((j && j.songs) || []).map(toMusicItem).filter(function (x) { return x.id; });
     return { isEnd: true, sheetItem: sheetItem, musicList: songs };
   },
 
   async getTopLists() {
-    const j = asJson(await env.request(buildUrl('content.getTrending', {}), { headers: HDRS, responseType: 'json' }));
+    const j = await getJson(buildUrl('content.getTrending', {}));
     const arr = Array.isArray(j) ? j : ((j && j.data) || []);
     const songs = arr.map(toMusicItem).filter(function (x) { return x.id; });
-    return [{
-      title: 'JioSaavn 热门',
-      data: [{ id: 'trending', title: 'Trending Now', _songs: songs }],
-    }];
+    return [{ title: 'JioSaavn 热门', data: [{ id: 'trending', title: 'Trending Now', _songs: songs }] }];
   },
 };
