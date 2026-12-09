@@ -459,8 +459,9 @@ def wire_audio_relay(src):
 
 
 def bundle_plugins(src):
-    """把 plugins/dist/*.js 放进 App bundle 的 BundledPlugins/ 资源目录，
-    并在 PluginManager 里加一个从本地安装的入口，bootstrap 时先跑它。"""
+    """把 plugins/dist 里的 .js 打进 App，并在 PluginManager 里
+       ① 只从白名单安装内置插件
+       ② 每次启动清掉沙盒里不在白名单的旧插件（早期版本装进去的那些）"""
     if not os.path.isdir(PLUGIN_DIR):
         info("plugins/dist missing, skip bundled plugins")
         return 0
@@ -470,13 +471,71 @@ def bundle_plugins(src):
         shutil.rmtree(dest)
     os.makedirs(dest, exist_ok=True)
 
+    names = []
     count = 0
     for name in sorted(os.listdir(PLUGIN_DIR)):
         if not name.endswith(".js"):
             continue
         shutil.copyfile(os.path.join(PLUGIN_DIR, name), os.path.join(dest, name))
+        names.append(name[:-3])  # 去掉 .js
         count += 1
-    info("bundled %d plugin files -> sonnets/BundledPlugins/" % count)
+    info("bundled %d plugin files -> sonnets/BundledPlugins/ (%s)"
+         % (count, ", ".join(names)))
+
+    names_literal = ",\n        ".join('"%s"' % n for n in names)
+
+    install_src = '''    /// 允许存在的插件（内置白名单）。沙盒里不在这张表里的会被清掉。
+    static let bundledPluginNames: Set<String> = [
+        %s
+    ]
+
+    /// 把随包发布的插件装进沙盒（首次启动、无网络也能用）
+    func installBundledPlugins() async {
+        // 先清掉历史遗留：早期版本把别的插件内置进过包，装上后就留在沙盒里了
+        purgeStalePlugins()
+
+        guard plugins.isEmpty, !isWorking else { return }
+        let bundled = (Bundle.main.urls(forResourcesWithExtension: "js", subdirectory: nil) ?? [])
+            .filter { Self.bundledPluginNames.contains($0.deletingPathExtension().lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !bundled.isEmpty else { return }
+        isWorking = true
+        var failures: [String] = []
+        for (index, url) in bundled.enumerated() {
+            statusMessage = String(
+                format: String(localized: "正在安装内置插件（%%d/%%d）"),
+                index + 1,
+                bundled.count
+            )
+            do {
+                guard let data = try? Data(contentsOf: url),
+                      let code = String(data: data, encoding: .utf8) else { continue }
+                _ = try await installPlugin(code: code, sourceURL: nil)
+            } catch {
+                failures.append("\\(url.lastPathComponent)：\\(error.localizedDescription)")
+            }
+        }
+        isWorking = false
+        statusMessage = ""
+        if !failures.isEmpty { lastError = failures.joined(separator: "\\n") }
+    }
+
+    /// 删掉白名单之外的插件（文件 + 记录 + 运行时）
+    private func purgeStalePlugins() {
+        let stale = plugins.filter { !Self.bundledPluginNames.contains($0.platformIdentifier) }
+        guard !stale.isEmpty else { return }
+        for p in stale {
+            runtimes[p.id] = nil
+            try? fileManager.removeItem(at: pluginsDirectory.appending(path: p.localFilename))
+        }
+        plugins.removeAll { !Self.bundledPluginNames.contains($0.platformIdentifier) }
+        if let sel = selectedPluginID, !plugins.contains(where: { $0.id == sel }) {
+            selectedPluginID = plugins.first(where: \\.enabled)?.id
+        }
+        persistPlugins()
+    }
+
+''' % names_literal
 
     path = os.path.join(src, "sonnets", "Services", "PluginManager.swift")
     if not os.path.isfile(path):
@@ -486,12 +545,31 @@ def bundle_plugins(src):
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
 
-    if "func installBundledPlugins" not in text:
-        marker = "    func bootstrap() async {"
-        if marker in text:
-            text = text.replace(marker, BUILTIN_INSTALL_SRC + marker, 1)
-        else:
-            info("bootstrap() marker not found; bundled hook not injected")
+    # 幂等：先移除旧版注入的 installBundledPlugins 块
+    text = re.sub(
+        r"    /// 随包发布的内置插件文件名[^\n]*\n.*?\n    }\n\n(?=    func bootstrap)",
+        "",
+        text,
+        flags=re.S,
+    )
+    text = re.sub(
+        r"    static let bundledPluginNames: Set<String> = \[.*?\n    \]\n\n",
+        "",
+        text,
+        flags=re.S,
+    )
+    text = re.sub(
+        r"    /// 把随包发布的插件装进沙盒.*?\n    }\n\n(?=    func bootstrap)",
+        "",
+        text,
+        flags=re.S,
+    )
+
+    marker = "    func bootstrap() async {"
+    if marker in text:
+        text = text.replace(marker, install_src + marker, 1)
+    else:
+        info("bootstrap() marker not found; bundled hook not injected")
 
     if "await installBundledPlugins()" not in text:
         text = re.sub(
@@ -503,7 +581,7 @@ def bundle_plugins(src):
 
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-    info("bootstrap() now installs bundled plugins first")
+    info("bootstrap() installs bundled plugins first; stale plugins purged on launch")
     return count
 
 
